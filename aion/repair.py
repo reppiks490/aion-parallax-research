@@ -2,36 +2,63 @@
 from __future__ import annotations
 
 from hashlib import sha256
+import json
 from pathlib import Path
 import shlex
+import sqlite3
 
-from .audit import representation_collisions
-from .store import EventStore
+from .audit import representation_collisions_from_sources
 
 
 _MAX_NAME = 160
-_MAX_NS = (1 << 63) - 1
+_NO_POSITION = (1 << 63) - 1
 
 
-def _event_stats(store: EventStore) -> dict[str, dict]:
-    """Summarise every source's events without changing the ledger."""
-    stats: dict[str, dict] = {}
-    for item in store.asof(_MAX_NS, include_revisions=True):
-        source_id = item["source"]
-        event = item["event"]
-        row = stats.setdefault(source_id, {
-            "event_count": 0,
-            "first_position": item["position"],
-            "last_position": item["position"],
-            "first_available_ns": event["available_ns"],
-            "last_available_ns": event["available_ns"],
-        })
-        row["event_count"] += 1
-        row["first_position"] = min(row["first_position"], item["position"])
-        row["last_position"] = max(row["last_position"], item["position"])
-        row["first_available_ns"] = min(row["first_available_ns"], event["available_ns"])
-        row["last_available_ns"] = max(row["last_available_ns"], event["available_ns"])
-    return stats
+def _table_count(con: sqlite3.Connection, table: str) -> int:
+    try:
+        return con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    except sqlite3.OperationalError as exc:
+        if f"no such table: {table}" in str(exc):
+            return 0
+        raise
+
+
+def _read_snapshot(path: Path) -> tuple[list[dict], dict[str, dict], int, int]:
+    """Read sources, event stats and prediction counts through a read-only handle."""
+    if not path.is_file():
+        raise FileNotFoundError(f"database not found: {path}")
+    con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA query_only=ON")
+    try:
+        sources = [json.loads(row["body"]) for row in
+                   con.execute("SELECT body FROM sources ORDER BY source_id")]
+        try:
+            rows = con.execute(
+                "SELECT source_id, COUNT(*) AS event_count, "
+                "MIN(position) AS first_position, MAX(position) AS last_position, "
+                "MIN(available_ns) AS first_available_ns, "
+                "MAX(available_ns) AS last_available_ns "
+                "FROM events GROUP BY source_id"
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            if "no such table: events" not in str(exc):
+                raise
+            rows = []
+        stats = {
+            row["source_id"]: {
+                "event_count": row["event_count"],
+                "first_position": row["first_position"],
+                "last_position": row["last_position"],
+                "first_available_ns": row["first_available_ns"],
+                "last_available_ns": row["last_available_ns"],
+            }
+            for row in rows
+        }
+        return (sources, stats, _table_count(con, "predictions"),
+                _table_count(con, "settlements"))
+    finally:
+        con.close()
 
 
 def _keep_source(source_ids: list[str], stats: dict[str, dict]) -> str:
@@ -39,7 +66,7 @@ def _keep_source(source_ids: list[str], stats: dict[str, dict]) -> str:
     return min(
         source_ids,
         key=lambda source_id: (
-            stats.get(source_id, {}).get("first_position", _MAX_NS),
+            stats.get(source_id, {}).get("first_position", _NO_POSITION),
             source_id,
         ),
     )
@@ -63,16 +90,18 @@ def _target_path(path: Path) -> Path:
     return path.with_name(f"{path.stem}.rebuilt{path.suffix or '.sqlite3'}")
 
 
-def plan_representation_repair(store: EventStore) -> dict:
+def plan_representation_repair(path: str | Path) -> dict:
     """Describe a safe rebuild without writing to the source database.
 
-    The original ledger is never modified. One source per collision keeps the
-    original representation key; every other source receives a deterministic
-    ``@legacy-repair-*`` key so both series survive in the rebuilt database.
+    The source database is opened with SQLite ``mode=ro``. One source per
+    collision keeps the original representation key; every other source
+    receives a deterministic ``@legacy-repair-*`` key so both series survive
+    in the rebuilt database.
     """
-    collisions = representation_collisions(store)
-    sources = {source["source_id"]: source for source in store.sources()}
-    stats = _event_stats(store)
+    path = Path(path)
+    sources_list, stats, prediction_count, settlement_count = _read_snapshot(path)
+    collisions = representation_collisions_from_sources(sources_list)
+    sources = {source["source_id"]: source for source in sources_list}
     used = {(source["symbol"], source["representation_id"])
             for source in sources.values()}
 
@@ -139,24 +168,22 @@ def plan_representation_repair(store: EventStore) -> dict:
             ],
         })
 
-    predictions = store.predictions()
-    settlement_count = sum(1 for row in predictions if row["settlement"] is not None)
     impact = {
         "source_count": len(sources),
         "event_count": sum(row["event_count"] for row in mapping),
-        "prediction_count": len(predictions),
+        "prediction_count": prediction_count,
         "settlement_count": settlement_count,
     }
 
     recipe = None
     if planned_collisions:
-        target = _target_path(store.path)
+        target = _target_path(path)
         warnings: list[str] = []
         if target.exists():
             warnings.append(
                 "target database already exists; choose a new target before rebuilding"
             )
-        if predictions:
+        if prediction_count:
             warnings.append(
                 "rebuilding with remapped representation IDs changes frame hashes; "
                 "retain the original database for prediction and settlement records, "
@@ -164,7 +191,7 @@ def plan_representation_repair(store: EventStore) -> dict:
             )
         quoted_target = shlex.quote(str(target))
         recipe = {
-            "source_database": str(store.path),
+            "source_database": str(path),
             "target_database": str(target),
             "source_is_read_only": True,
             "overwrite_source": False,
@@ -174,7 +201,7 @@ def plan_representation_repair(store: EventStore) -> dict:
             ),
             "source_mapping": mapping,
             "steps": [
-                f"Keep {store.path} untouched and read-only; it is the archive of record.",
+                f"Keep {path} untouched and read-only; it is the archive of record.",
                 f"Create {target} as a new database; it must not already exist.",
                 "Register every source in source_mapping; keep source_id, symbol, "
                 "capabilities, source_sha256, evidence tier, sequence policy and "
@@ -199,7 +226,7 @@ def plan_representation_repair(store: EventStore) -> dict:
     return {
         "schema": 1,
         "read_only": True,
-        "database": str(store.path),
+        "database": str(path),
         "requires_rebuild": bool(planned_collisions),
         "collision_count": len(planned_collisions),
         "collisions": planned_collisions,
