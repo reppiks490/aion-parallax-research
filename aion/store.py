@@ -63,6 +63,13 @@ class GapError(ValueError):
     pass
 
 
+# `outcome_ns` is the provider's instant while the ledger can only compare it
+# with the local clock, which drifts. One minute is the whole tolerance: a
+# settlement dated further ahead than this has not happened yet, so recording it
+# would turn an unverified claim into a resolved-looking outcome.
+SETTLEMENT_CLOCK_SKEW_NS = 60 * 1_000_000_000
+
+
 class EventStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -367,6 +374,8 @@ class EventStore:
                outcome_reference: str) -> dict:
         if type(outcome_ns) is not int or not outcome_reference:
             raise ValueError("outcome time and reference required")
+        if outcome_ns > time.time_ns() + SETTLEMENT_CLOCK_SKEW_NS:
+            raise ValueError("settlement cannot record an outcome that has not occurred")
         from math import isfinite
         if not isinstance(realized_move, (int, float)) or isinstance(realized_move, bool) or not isfinite(realized_move):
             raise ValueError("finite realized move required")
