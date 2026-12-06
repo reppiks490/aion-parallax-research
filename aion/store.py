@@ -316,6 +316,10 @@ class EventStore:
                 previous = expected
                 count += 1
             transitions = self._verify_gap_history(con)
+        # Library callers need the same legacy-key guard as the CLI; import here
+        # because ``audit`` imports ``EventStore`` at module load time.
+        from .audit import require_unique_representation_keys
+        require_unique_representation_keys(self)
         return {"events": count, "head_hash": previous,
                 "gap_transitions_verified": transitions, "verified": True}
 

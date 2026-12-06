@@ -5,7 +5,7 @@ import argparse
 import json
 from pathlib import Path
 
-from .audit import audit_representation_keys, require_unique_representation_keys
+from .audit import audit_representation_keys
 from .contracts import Observation, SourceSpec
 from .demo import install
 from .federation import export_views
@@ -45,7 +45,6 @@ def main(argv=None):
         output = install(store)
     elif args.command == "verify":
         output = store.verify_chain()
-        require_unique_representation_keys(store)
     elif args.command == "audit-representations":
         output = audit_representation_keys(store)
     elif args.command == "timeline":

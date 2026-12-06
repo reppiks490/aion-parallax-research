@@ -1,7 +1,10 @@
 import hashlib
+import io
+import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 from aion.audit import audit_representation_keys, representation_collisions
@@ -79,9 +82,31 @@ class LegacyRepresentationKeyTests(unittest.TestCase):
         ):
             frame(self.store, 10_000)
 
+    def test_verify_chain_refuses_a_legacy_collision_for_library_callers(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            r"legacy representation collision: \(symbol='NQ', "
+            r"representation_id='clock:1m'\).*'vendor_a'.*'vendor_b'.*",
+        ):
+            self.store.verify_chain()
+
     def test_verify_command_refuses_a_legacy_collision(self):
         with self.assertRaisesRegex(ValueError, "legacy representation collision"):
             main(["--db", str(self.store.path), "verify"])
+
+    def test_verify_command_succeeds_on_a_clean_database(self):
+        clean = EventStore(Path(self.temp.name) / "clean-cli.sqlite3")
+        clean.register(spec("vendor_a"))
+        clean.append(bar("vendor_a", 1.0))
+
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            self.assertEqual(main(["--db", str(clean.path), "verify"]), 0)
+
+        output = json.loads(stdout.getvalue())
+        self.assertEqual(output["events"], 1)
+        self.assertEqual(output["gap_transitions_verified"], 0)
+        self.assertTrue(output["verified"])
 
     def test_unique_database_still_frames_and_audits_clean(self):
         clean = EventStore(Path(self.temp.name) / "clean.sqlite3")
