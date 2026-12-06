@@ -97,6 +97,25 @@ class EventStore:
             if row and row["body"] != body:
                 con.rollback()
                 raise ValueError("source identity is immutable; register a versioned source_id")
+            # A frame keys bars by (symbol, representation_id) and can carry only one
+            # series per key, while the atlas aggregates every event under it. Two
+            # sources sharing the key therefore made one frame both drop and merge the
+            # same bar. Reject the second registration instead of resolving that in silence.
+            for other in con.execute(
+                "SELECT source_id,body FROM sources WHERE source_id<>? ORDER BY source_id",
+                (source.source_id,),
+            ):
+                existing = json.loads(other["body"])
+                if (existing.get("symbol") == source.symbol
+                        and existing.get("representation_id") == source.representation_id):
+                    con.rollback()
+                    raise ValueError(
+                        f"representation key (symbol={source.symbol!r}, "
+                        f"representation_id={source.representation_id!r}) is already registered "
+                        f"by source {other['source_id']!r}; refusing to register "
+                        f"{source.source_id!r} because a frame can carry only one series per "
+                        "representation and would silently drop the other"
+                    )
             con.execute("INSERT OR IGNORE INTO sources VALUES (?,?,?)", (source.source_id, body, source_hash))
             con.commit()
         return source_hash
