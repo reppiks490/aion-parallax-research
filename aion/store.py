@@ -63,6 +63,13 @@ class GapError(ValueError):
     pass
 
 
+# `outcome_ns` is the provider's instant while the ledger can only compare it
+# with the local clock, which drifts. One minute is the whole tolerance: a
+# settlement dated further ahead than this has not happened yet, so recording it
+# would turn an unverified claim into a resolved-looking outcome.
+SETTLEMENT_CLOCK_SKEW_NS = 60 * 1_000_000_000
+
+
 class EventStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -224,6 +231,46 @@ class EventStore:
         latest = {row["source_id"]: row for row in rows}
         return [dict(row) for source_id, row in sorted(latest.items()) if row["state"] == "gap"]
 
+    def _verify_gap_history(self, con) -> int:
+        """Gap transitions drive as-of book quality, so they need evidence too.
+
+        A `recovered` row must correspond to a real recovery snapshot already in
+        the ledger (same source, sequence, availability and provider_recovery
+        flag); a `gap` row must name a sequence that actually existed. Rows are
+        checked in position order so a recovery cannot precede its gap.
+        """
+        state: dict[str, str] = {}
+        transitions = 0
+        for row in con.execute("SELECT * FROM source_gap_history ORDER BY position"):
+            source_id = row["source_id"]
+            if row["state"] == "gap":
+                previous = con.execute(
+                    "SELECT 1 FROM events WHERE source_id=? AND sequence=? LIMIT 1",
+                    (source_id, row["previous_sequence"]),
+                ).fetchone()
+                if previous is None or row["observed_sequence"] <= row["previous_sequence"]:
+                    raise ValueError(
+                        f"gap history inconsistent at position {row['position']}"
+                    )
+                state[source_id] = "gap"
+            else:
+                events = con.execute(
+                    "SELECT body FROM events WHERE source_id=? AND sequence=? "
+                    "AND available_ns=? AND kind='book_snapshot'",
+                    (source_id, row["observed_sequence"], row["available_ns"]),
+                ).fetchall()
+                recovered = any(
+                    "provider_recovery" in json.loads(event["body"]).get("quality_flags", [])
+                    for event in events
+                )
+                if state.get(source_id) != "gap" or not recovered:
+                    raise ValueError(
+                        f"gap history inconsistent at position {row['position']}"
+                    )
+                state[source_id] = "recovered"
+            transitions += 1
+        return transitions
+
     def verify_chain(self) -> dict:
         previous = "0" * 64
         count = 0
@@ -249,7 +296,9 @@ class EventStore:
                     raise ValueError(f"ledger hash-chain mismatch at position {row['position']}")
                 previous = expected
                 count += 1
-        return {"events": count, "head_hash": previous, "verified": True}
+            transitions = self._verify_gap_history(con)
+        return {"events": count, "head_hash": previous,
+                "gap_transitions_verified": transitions, "verified": True}
 
     def predict(self, *, decision_ns: int, horizon_ns: int, model_id: str, symbol: str,
                 forecast: float | None, confidence: float | None, abstain: bool,
@@ -325,6 +374,8 @@ class EventStore:
                outcome_reference: str) -> dict:
         if type(outcome_ns) is not int or not outcome_reference:
             raise ValueError("outcome time and reference required")
+        if outcome_ns > time.time_ns() + SETTLEMENT_CLOCK_SKEW_NS:
+            raise ValueError("settlement cannot record an outcome that has not occurred")
         from math import isfinite
         if not isinstance(realized_move, (int, float)) or isinstance(realized_move, bool) or not isfinite(realized_move):
             raise ValueError("finite realized move required")
