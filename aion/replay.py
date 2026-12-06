@@ -9,6 +9,7 @@ from math import isfinite
 from .contracts import EvidenceTier, digest
 from .store import EventStore
 from .atlas import build as build_atlas
+from .audit import require_unique_representation_keys
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,9 @@ def frame(store: EventStore, at_ns: int, *, symbol: str | None = None,
         raise ValueError("positive flow window required")
     if type(depth_freshness_ns) is not int or depth_freshness_ns <= 0:
         raise ValueError("positive depth freshness required")
+    # A pre-guard database can still hold two sources under one key. Refuse the
+    # frame instead of silently choosing the later bar.
+    require_unique_representation_keys(store, symbol=symbol)
     items = store.asof(at_ns, symbol=symbol, max_position=max_event_position)
     if scenario:
         items = [i for i in items if i["source"] not in scenario.suppress_sources]
