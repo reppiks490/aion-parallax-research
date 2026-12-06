@@ -2,6 +2,8 @@ import hashlib
 import io
 import json
 import sqlite3
+import subprocess
+import sysconfig
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -93,6 +95,25 @@ class LegacyRepresentationKeyTests(unittest.TestCase):
     def test_verify_command_refuses_a_legacy_collision(self):
         with self.assertRaisesRegex(ValueError, "legacy representation collision"):
             main(["--db", str(self.store.path), "verify"])
+
+    def test_installed_verify_command_refuses_a_legacy_collision(self):
+        installed = Path(sysconfig.get_path("scripts")) / "aion"
+        self.assertTrue(installed.is_file(), f"installed aion script not found at {installed}")
+
+        completed = subprocess.run(
+            [str(installed), "--db", str(self.store.path), "verify"],
+            cwd=self.temp.name,
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("legacy representation collision", completed.stderr)
+        self.assertIn("(symbol='NQ', representation_id='clock:1m')", completed.stderr)
+        self.assertIn("'vendor_a'", completed.stderr)
+        self.assertIn("'vendor_b'", completed.stderr)
+        self.assertIn("refusing to build a frame because it would silently drop one series",
+                      completed.stderr)
 
     def test_verify_command_succeeds_on_a_clean_database(self):
         clean = EventStore(Path(self.temp.name) / "clean-cli.sqlite3")
