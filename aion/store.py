@@ -71,18 +71,33 @@ SETTLEMENT_CLOCK_SKEW_NS = 60 * 1_000_000_000
 
 
 class EventStore:
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, read_only: bool = False):
         self.path = Path(path)
+        self.read_only = read_only
+        if read_only:
+            if not self.path.is_file():
+                raise FileNotFoundError(f"database not found: {self.path}")
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._db() as con:
             con.executescript(SCHEMA)
 
     @contextmanager
     def _db(self):
-        con = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        if self.read_only:
+            con = sqlite3.connect(
+                f"{self.path.resolve().as_uri()}?mode=ro",
+                uri=True,
+                timeout=30,
+                isolation_level=None,
+            )
+        else:
+            con = sqlite3.connect(self.path, timeout=30, isolation_level=None)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA foreign_keys=ON")
         con.execute("PRAGMA busy_timeout=30000")
+        if self.read_only:
+            con.execute("PRAGMA query_only=ON")
         try:
             yield con
         finally:
@@ -418,14 +433,4 @@ class EventStore:
             old = con.execute("SELECT body FROM settlements WHERE prediction_id=?", (prediction_id,)).fetchone()
             if old and old["body"] != encoded:
                 raise ValueError("settlement is immutable")
-            con.execute("INSERT OR IGNORE INTO settlements VALUES (?,?,?)", (prediction_id, outcome_ns, encoded))
-            con.commit()
-        return body
-
-    def predictions(self) -> list[dict]:
-        with self._db() as con:
-            rows = con.execute("""SELECT p.prediction_id,p.body,s.body AS outcome
-                                  FROM predictions p LEFT JOIN settlements s USING(prediction_id)
-                                  ORDER BY p.decision_ns,p.prediction_id""").fetchall()
-        return [{"prediction_id": r["prediction_id"], "prediction": json.loads(r["body"]),
-                 "settlement": json.loads(r["outcome"]) if r["outcome"] else None} for r in rows]
+            con.execute("INSERT OR IGNORE INTO settlements VALUES (?,?,?)
