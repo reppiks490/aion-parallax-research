@@ -9,6 +9,7 @@ from .audit import audit_representation_keys
 from .contracts import Observation, SourceSpec
 from .demo import install
 from .federation import export_views
+from .repair import plan_representation_repair
 from .replay import Scenario, frame
 from .store import EventStore
 
@@ -21,6 +22,7 @@ def main(argv=None):
     sub.add_parser("demo")
     sub.add_parser("verify")
     sub.add_parser("audit-representations")
+    sub.add_parser("repair-plan")
     sub.add_parser("timeline")
     register = sub.add_parser("register")
     register.add_argument("file", type=Path)
@@ -38,7 +40,9 @@ def main(argv=None):
     serve = sub.add_parser("serve")
     serve.add_argument("--port", type=int, default=8765)
     args = parser.parse_args(argv)
-    store = EventStore(args.db)
+    if args.command == "repair-plan" and not Path(args.db).is_file():
+        parser.error(f"database not found: {args.db}")
+    store = None if args.command == "repair-plan" else EventStore(args.db)
     if args.command == "init":
         output = {"database": str(args.db), "schema": 1, "execution_authorized": False}
     elif args.command == "demo":
@@ -47,6 +51,8 @@ def main(argv=None):
         output = store.verify_chain()
     elif args.command == "audit-representations":
         output = audit_representation_keys(store)
+    elif args.command == "repair-plan":
+        output = plan_representation_repair(args.db)
     elif args.command == "timeline":
         output = store.timeline()
     elif args.command == "register":
