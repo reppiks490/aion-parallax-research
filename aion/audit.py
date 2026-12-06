@@ -6,10 +6,10 @@ from collections import defaultdict
 from .store import EventStore
 
 
-def representation_collisions(store: EventStore) -> list[dict]:
+def representation_collisions_from_sources(sources: list[dict]) -> list[dict]:
     """Return every (symbol, representation_id) held by more than one source."""
     grouped: dict[tuple[str, str], list[str]] = defaultdict(list)
-    for source in store.sources():
+    for source in sources:
         grouped[(source["symbol"], source["representation_id"])].append(source["source_id"])
     return [
         {
@@ -20,6 +20,11 @@ def representation_collisions(store: EventStore) -> list[dict]:
         for (symbol, representation_id), source_ids in sorted(grouped.items())
         if len(source_ids) > 1
     ]
+
+
+def representation_collisions(store: EventStore) -> list[dict]:
+    """Return every colliding source key in a store."""
+    return representation_collisions_from_sources(store.sources())
 
 
 def audit_representation_keys(store: EventStore) -> dict:
