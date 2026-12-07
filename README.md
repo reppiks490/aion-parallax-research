@@ -42,6 +42,8 @@ Useful commands:
 python -m aion.cli --db run/demo.sqlite3 timeline
 python -m aion.cli --db run/demo.sqlite3 frame 1790081932000000000
 python -m aion.cli --db run/demo.sqlite3 predictions
+python -m aion.cli --db run/demo.sqlite3 audit-representations
+python -m aion.cli --db run/demo.sqlite3 repair-plan
 python -m unittest discover -s tests -v
 ```
 
