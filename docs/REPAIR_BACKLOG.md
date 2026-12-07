@@ -69,8 +69,9 @@ schedule. Nothing here authorizes an in-place rewrite of a ledger.
     `verify` plus `audit-representations`, retention of the source, and what to
     do when verification fails.
 17. **Documentation pass (completed).** `ADR-0005`, the 2026-12-06 session
-    summary, this backlog, the `CURRENT.md` checkpoint and the README command
-    list now record the lane. The operator runbook remains item 16.
+    summary, this backlog, the dated `CURRENT_20261206.md` checkpoint and the
+    README command list now record the lane. The operator runbook remains item
+    16.
 
 If the lane must stay permanently read-only, items 2, 4 and 5 come first;
 items 1, 3 and 6 assume an eventual rebuild.
