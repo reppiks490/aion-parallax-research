@@ -113,4 +113,5 @@ skipped checks.
 - No external or licensed database was migrated in this session.
 
 The ranked follow-ups are recorded in `docs/REPAIR_BACKLOG.md`; the rule is
-recorded in `docs/DECISIONS/ADR-0005.md`.
+recorded in `docs/DECISIONS/ADR-0005.md`; the dated handoff is in
+`docs/CURRENT_20261206.md`.
