@@ -1,7 +1,8 @@
 # Legacy repair follow-up backlog
 
-Status: ranked, not started. Recorded 2026-12-07 from the 2026-12-06 legacy
-representation-key repair lane. Ranks express expected safety value, not a
+Status: ranked follow-ups recorded 2026-12-07 from the 2026-12-06 legacy
+representation-key repair lane; item 5 completed on 2026-12-09. Other remaining
+items are unchanged by that repair. Ranks express expected safety value, not a
 schedule. Nothing here authorizes an in-place rewrite of a ledger.
 
 ## Ranked follow-ups
@@ -25,9 +26,13 @@ schedule. Nothing here authorizes an in-place rewrite of a ledger.
    with the affected prediction IDs and settlement rows, whether each frozen
    frame changes under the remap, and whether the row can be retained, re-issued
    or must be treated as archive-only. Do not copy rows blindly.
-5. **Consistent-snapshot planning reads.** Read sources, event statistics,
-   predictions and settlements inside one explicit read transaction (or prove a
-   quiescent database) so a concurrent writer cannot produce a torn plan.
+5. **Consistent-snapshot planning reads — completed 2026-12-09.** Sources,
+   event statistics, predictions and settlements are read inside one explicit
+   read transaction. A deterministic concurrent-writer regression proves that
+   planning cannot mix pre-write prediction counts with post-write settlement
+   counts. Failed reads release the snapshot and leave source bytes unchanged.
+   See `docs/CURRENT.md` for the exact base and verification. This does not bind
+   a plan to future database state; fingerprint/staleness work remains item 3.
 
 ### Plan completeness and storage invariant
 
@@ -73,8 +78,8 @@ schedule. Nothing here authorizes an in-place rewrite of a ledger.
     README command list now record the lane. The operator runbook remains item
     16.
 
-If the lane must stay permanently read-only, items 2, 4 and 5 come first;
-items 1, 3 and 6 assume an eventual rebuild.
+If the lane must stay permanently read-only, remaining items 2 and 4 come first;
+item 5 is complete. Items 1, 3 and 6 assume an eventual rebuild.
 
 ## Deliberately not proposed
 

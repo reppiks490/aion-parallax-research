@@ -1,4 +1,55 @@
-# Current state — 2026-09-23
+# Current state — 2026-12-09
+
+## Consistent read-only repair planning
+
+Base: `main` at `341388e8efa6902a5416f46d5f52724ba964f65f`. Branch:
+`chatgpt/consistent-repair-snapshot-20261209`. This closes repair backlog
+item 5 without adding a rebuild executor or changing the plan schema.
+
+The planner now reads sources, event statistics, prediction counts and
+settlement counts inside one explicit read transaction on its existing
+`mode=ro`, `query_only=ON` connection. It rolls back the read transaction and
+closes the connection on success or failure.
+
+A deterministic synthetic WAL fixture reproduced a torn plan: an independent
+writer committed a prediction and its settlement between the planner's count
+queries, and the planner reported zero predictions but one settlement. That
+combination never existed as a committed database state. The repaired planner
+retains the original zero/zero snapshot while the writer completes; a later
+plan sees one/one. A malformed-source regression also confirms that failed
+planning leaves source bytes unchanged and releases the read lock.
+
+Changed files:
+- `aion/repair.py` — one transaction around every planning read; guaranteed cleanup.
+- `tests/test_legacy_representation_keys.py` — concurrent-writer and failed-read regressions.
+- `docs/CURRENT.md` — this checkpoint.
+- `docs/REPAIR_BACKLOG.md` — item 5 marked complete; other work remains open.
+
+Verification on Python 3.12.16, with an isolated editable installation:
+
+```bash
+python -m pip install --no-index --no-deps --no-build-isolation -e .
+python -m unittest discover -s tests -v
+python -m compileall -q aion tests
+git diff --check
+```
+
+The complete unittest suite passed **48 tests**. Before the source repair, the
+new concurrency test failed with the zero/one mismatch; the failed-read cleanup
+control passed. All four JSON contracts parsed, and `node --check` passed for
+the cockpit's inline script. Installed `aion` commands `demo`, `verify` and
+`repair-plan` passed on a temporary synthetic database: 22 events verified,
+five sources, one prediction and one settlement. Repeated plans were identical
+and planning left the database bytes unchanged.
+
+The selection/remap policy, schema, scientific rules and research-only authority
+are unchanged. A consistent read snapshot is not a staleness fingerprint:
+writers may advance the ledger after the snapshot. Rebuild execution,
+equivalence verification, plan binding and exact prediction/settlement blast
+radius remain unresolved. No external database was migrated, and hosted checks
+remain a publication-time gate. Earlier dated checkpoints are preserved below.
+
+## Earlier state — 2026-09-23
 
 ## 2026-10-05 workflow assurance evolution
 

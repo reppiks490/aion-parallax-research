@@ -6,8 +6,9 @@ import subprocess
 import sysconfig
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from aion.audit import audit_representation_keys, representation_collisions
 from aion.cli import main
@@ -161,6 +162,83 @@ class LegacyRepresentationKeyTests(unittest.TestCase):
         self.assertIsNone(plan["recipe"])
         self.assertEqual(plan["impact"]["source_count"], 1)
         self.assertEqual(plan["impact"]["event_count"], 1)
+
+    def test_repair_plan_uses_one_snapshot_while_a_writer_settles_a_prediction(self):
+        clean = EventStore(Path(self.temp.name) / "concurrent-plan.sqlite3")
+        clean.register(spec("vendor_a"))
+        event = clean.append(bar("vendor_a", 1.0))
+        with closing(sqlite3.connect(clean.path)) as con:
+            self.assertEqual(con.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+        before = plan_representation_repair(clean.path)
+        original_connect = sqlite3.connect
+        writer_started = False
+        writer_results = []
+        writer_errors = []
+
+        def interleave_writer(statement):
+            nonlocal writer_started
+            if statement != "SELECT COUNT(*) FROM settlements" or writer_started:
+                return
+            writer_started = True
+            try:
+                prediction = clean.predict(
+                    decision_ns=150, horizon_ns=200, model_id="synthetic-writer",
+                    symbol="NQ", forecast=0.1, confidence=0.5, abstain=False,
+                    reason_codes=["synthetic-test"], evidence_hashes=[event["event_hash"]],
+                    frame_hash=frame(clean, 150)["frame_hash"],
+                )
+                writer_results.append(clean.settle(
+                    prediction["prediction_id"], outcome_ns=201, realized_move=1.0,
+                    outcome_reference="synthetic-test",
+                ))
+            except Exception as exc:
+                # SQLite otherwise suppresses exceptions from trace callbacks.
+                writer_errors.append(exc)
+
+        def connect(*args, **kwargs):
+            con = original_connect(*args, **kwargs)
+            if kwargs.get("uri"):
+                con.set_trace_callback(interleave_writer)
+            return con
+
+        # An independent writer commits between the prediction and settlement
+        # count queries. WAL lets it finish while the planner holds its snapshot.
+        with patch("aion.repair.sqlite3.connect", side_effect=connect):
+            during = plan_representation_repair(clean.path)
+
+        self.assertEqual(writer_errors, [])
+        self.assertEqual(len(writer_results), 1)
+        self.assertEqual(during, before)
+        self.assertEqual(during["impact"]["prediction_count"], 0)
+        self.assertEqual(during["impact"]["settlement_count"], 0)
+        after = plan_representation_repair(clean.path)
+        self.assertEqual(after["impact"]["prediction_count"], 1)
+        self.assertEqual(after["impact"]["settlement_count"], 1)
+
+    def test_failed_repair_plan_releases_its_snapshot_without_writing(self):
+        with closing(sqlite3.connect(self.store.path)) as con, con:
+            con.execute("INSERT INTO sources VALUES (?,?,?)", ("corrupt", "{", "0" * 64))
+        before = self.store.path.read_bytes()
+        original_connect = sqlite3.connect
+        readers = []
+
+        def connect(*args, **kwargs):
+            con = original_connect(*args, **kwargs)
+            if kwargs.get("uri"):
+                readers.append(con)
+            return con
+
+        # Retain the connection so garbage collection cannot mask a leaked read
+        # transaction when malformed source JSON interrupts planning.
+        with patch("aion.repair.sqlite3.connect", side_effect=connect):
+            with self.assertRaises(json.JSONDecodeError):
+                plan_representation_repair(self.store.path)
+
+        self.assertEqual(len(readers), 1)
+        self.assertEqual(before, self.store.path.read_bytes())
+        with closing(original_connect(self.store.path, timeout=0)) as writer:
+            writer.execute("BEGIN EXCLUSIVE")
+            writer.rollback()
 
     def test_repair_plan_command_prints_the_plan(self):
         before = self.store.path.read_bytes()
