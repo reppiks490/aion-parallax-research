@@ -24,13 +24,14 @@ def _table_count(con: sqlite3.Connection, table: str) -> int:
 
 
 def _read_snapshot(path: Path) -> tuple[list[dict], dict[str, dict], int, int]:
-    """Read sources, event stats and prediction counts through a read-only handle."""
+    """Read all planning inputs from one consistent, read-only database snapshot."""
     if not path.is_file():
         raise FileNotFoundError(f"database not found: {path}")
     con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
-    con.row_factory = sqlite3.Row
-    con.execute("PRAGMA query_only=ON")
     try:
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA query_only=ON")
+        con.execute("BEGIN")
         sources = [json.loads(row["body"]) for row in
                    con.execute("SELECT body FROM sources ORDER BY source_id")]
         try:
@@ -58,7 +59,10 @@ def _read_snapshot(path: Path) -> tuple[list[dict], dict[str, dict], int, int]:
         return (sources, stats, _table_count(con, "predictions"),
                 _table_count(con, "settlements"))
     finally:
-        con.close()
+        try:
+            con.rollback()
+        finally:
+            con.close()
 
 
 def _keep_source(source_ids: list[str], stats: dict[str, dict]) -> str:
